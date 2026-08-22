@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- El backend conserva el email opcional enviado desde el checkout en los pedidos pendientes y aprobados, aun cuando Mercado Pago no devuelva el email del pagador.
+
 ### Security
 
 - Cada checkout conserva en Mercado Pago sólo los IDs de variantes y cantidades necesarios para que el CMS valide y descuente inventario una vez que el pago se aprueba. No se agregan datos personales ni secretos.

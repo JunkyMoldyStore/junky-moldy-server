@@ -155,7 +155,9 @@ async function syncOrderToCms(payment) {
     payment_status: paymentStatus(payment.status),
     total_cents: Math.round(Number(payment.transaction_amount || 0) * 100),
     customer_name: metadata.nombre || payment.payer?.first_name || "Cliente Mercado Pago",
-    customer_email: payment.payer?.email || "",
+    // Se prioriza el email ingresado en el checkout. Mercado Pago puede no
+    // devolver el email del pagador en todos los flujos, especialmente en prueba.
+    customer_email: metadata.email || payment.payer?.email || "",
     customer_phone: metadata.telefono || "",
     shipping_address: { address: metadata.direccion || "", city: metadata.ciudad || "" },
     delivery_type: String(metadata.entrega || "").toLowerCase().includes("env") ? "shipping" : "pickup",
@@ -263,6 +265,7 @@ app.post("/crear-preferencia", async (req, res) => {
         entrega,
         nombre: cliente.nombre || "",
         telefono: cliente.telefono || "",
+        email: cliente.email || "",
         direccion: cliente.direccion || "",
         ciudad: cliente.ciudad || "",
         notas: cliente.notas || "",
