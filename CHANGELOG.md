@@ -4,6 +4,7 @@
 
 ### Added
 
+- El checkout reconstruye precios, disponibilidad y descuento global desde el catálogo público del CMS antes de crear la preferencia de Mercado Pago. El importe ya no depende de precios guardados en el navegador.
 - El backend conserva el email opcional enviado desde el checkout en los pedidos pendientes y aprobados, aun cuando Mercado Pago no devuelva el email del pagador.
 
 ### Security

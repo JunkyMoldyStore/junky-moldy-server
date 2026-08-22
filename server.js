@@ -147,6 +147,75 @@ function inventoryLinesFromMetadata(metadata) {
   try { return JSON.parse(value); } catch { return []; }
 }
 
+function checkoutError(message) {
+  const error = new Error(message);
+  error.isCheckoutError = true;
+  return error;
+}
+
+function cmsCatalogUrl() {
+  const configured = String(process.env.CMS_CATALOG_URL || '').trim();
+  if (configured) return configured;
+  const syncUrl = String(process.env.CMS_SYNC_URL || '').trim();
+  if (!syncUrl) throw checkoutError('La tienda no está lista para validar el catálogo.');
+  const url = new URL(syncUrl);
+  url.pathname = '/api/public/catalog';
+  url.search = '';
+  return url.toString();
+}
+
+// El navegador sólo propone variantes y cantidades. Precios, disponibilidad y
+// descuento se reconstruyen desde el CMS antes de pedir el cobro a Mercado Pago.
+async function authoritativeCheckoutItems(cart) {
+  const inventoryLines = inventoryLinesFromCart(cart);
+  let catalog;
+  try {
+    const response = await fetch(cmsCatalogUrl());
+    if (!response.ok) throw new Error(`CMS respondió ${response.status}`);
+    catalog = await response.json();
+  } catch (error) {
+    console.error('No se pudo consultar el catálogo al iniciar checkout:', error.message);
+    throw checkoutError('No fue posible validar precios y stock. Intentá nuevamente.');
+  }
+
+  const variants = new Map();
+  for (const product of catalog.products || []) {
+    for (const variant of product.variants || []) {
+      variants.set(String(variant.id), { product, variant });
+    }
+  }
+  const discount = catalog.global_discount || {};
+  const percentage = Math.round(Number(discount.percentage || 0));
+  const discountIsActive = Boolean(discount.active) && percentage >= 1 && percentage <= 90;
+  const discountCategories = new Set(Array.isArray(discount.categories) ? discount.categories : []);
+
+  const items = inventoryLines.map(({ variant_id, quantity }) => {
+    const entry = variants.get(String(variant_id));
+    if (!entry || Number(entry.variant.active) === 0) throw checkoutError('Uno de los productos ya no está disponible.');
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > Number(entry.variant.stock || 0)) {
+      throw checkoutError(`No hay stock suficiente para ${entry.product.name}.`);
+    }
+    const basePriceCents = Math.round(Number(entry.variant.price_cents || 0));
+    if (!Number.isSafeInteger(basePriceCents) || basePriceCents < 0) throw checkoutError('Uno de los productos tiene un precio inválido.');
+    const hasGlobalDiscount = discountIsActive && discountCategories.has(entry.product.category_slug);
+    const unitPriceCents = Math.round(basePriceCents * (hasGlobalDiscount ? (100 - percentage) / 100 : 1));
+    const variantName = String(entry.variant.name || '').trim();
+    const suffix = variantName && !['único', 'unico'].includes(variantName.toLowerCase()) ? ` · ${variantName}` : '';
+    return {
+      title: `${entry.product.name}${suffix}`,
+      unit_price: unitPriceCents / 100,
+      quantity,
+      currency_id: 'UYU',
+    };
+  });
+
+  return {
+    inventoryLines,
+    items,
+    totalCents: items.reduce((sum, item) => sum + Math.round(item.unit_price * 100) * item.quantity, 0),
+  };
+}
+
 async function syncOrderToCms(payment) {
   const metadata = payment.metadata || {};
   return postOrderToCms({
@@ -239,18 +308,7 @@ app.post("/crear-preferencia", async (req, res) => {
       return res.status(400).json({ error: "Carrito vacío" });
     }
 
-    const inventoryLines = inventoryLinesFromCart(carrito);
-
-    const items = carrito.map((product) => ({
-      title: product.nombre,
-      unit_price: Number(product.precio),
-      quantity: Number(product.cantidad),
-      currency_id: "UYU",
-    }));
-
-    if (items.some((item) => !item.title || !Number.isFinite(item.unit_price) || item.unit_price < 0 || !Number.isInteger(item.quantity) || item.quantity < 1)) {
-      return res.status(400).json({ error: "El carrito tiene datos inválidos" });
-    }
+    const { inventoryLines, items, totalCents } = await authoritativeCheckoutItems(carrito);
 
     const preference = {
       items,
@@ -302,7 +360,7 @@ app.post("/crear-preferencia", async (req, res) => {
         payment_id: `pending:${pedidoId}`,
         reference: pedidoId,
         payment_status: 'pending',
-        total_cents: Math.round(carrito.reduce((sum, product) => sum + (Number(product.precio) * Number(product.cantidad)), 0) * 100),
+        total_cents: totalCents,
         customer_name: cliente.nombre || 'Cliente de prueba',
         customer_email: cliente.email || '',
         customer_phone: cliente.telefono || '',
@@ -336,8 +394,8 @@ app.post("/crear-preferencia", async (req, res) => {
         ciudad: cliente.ciudad || "",
         entrega: entrega || "",
         notas: cliente.notas || "",
-        productos: carrito.map((product) => `${product.nombre} x${product.cantidad}`).join(", "),
-        total: carrito.reduce((sum, product) => sum + (Number(product.precio) * Number(product.cantidad)), 0),
+        productos: items.map((item) => `${item.title} x${item.quantity}`).join(", "),
+        total: totalCents / 100,
         pago_id: "",
         estado: "Pendiente",
       }),
@@ -346,7 +404,7 @@ app.post("/crear-preferencia", async (req, res) => {
     res.json({ init_point: response.init_point, payment_mode: paymentMode });
   } catch (error) {
     console.error("Error creando preferencia:", error.message);
-    res.status(500).json({ error: "Error creando preferencia" });
+    res.status(error.isCheckoutError ? 400 : 500).json({ error: error.isCheckoutError ? error.message : "Error creando preferencia" });
   }
 });
 
