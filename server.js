@@ -418,6 +418,15 @@ app.post("/webhook", async (req, res) => {
     console.info('Webhook de comprobación ignorado', { type, hasSignature: Boolean(req.get('x-signature')) });
     return res.sendStatus(200);
   }
+  // El simulador oficial de Mercado Pago usa siempre el pago ficticio 123456
+  // y puede enviarlo sin x-signature. No representa una venta ni consulta la
+  // API de pagos: sólo confirma que la URL acepta POST. Se responde antes de
+  // validar la firma para no convertir ese chequeo inocuo en un 401. Todo pago
+  // real continúa requiriendo firma válida inmediatamente después.
+  if (paymentId === '123456') {
+    console.info('Simulación de webhook confirmada', { paymentId });
+    return res.sendStatus(200);
+  }
   const verification = webhookIsValid(req);
   if (!verification.valid) {
     if (webhookDiagnostics) {
@@ -440,13 +449,6 @@ app.post("/webhook", async (req, res) => {
       type,
     });
     return res.sendStatus(401);
-  }
-  // El botón "Simular notificación" de Mercado Pago utiliza el identificador
-  // ficticio 123456. La firma es válida, pero no existe un pago recuperable
-  // mediante la API, por lo que confirmamos la entrega sin crear un pedido.
-  if (paymentId === '123456') {
-    console.info('Simulación de webhook confirmada', { paymentId });
-    return res.sendStatus(200);
   }
   try {
     console.log('Webhook de pago recibido', { paymentId: String(paymentId) });

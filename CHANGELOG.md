@@ -39,6 +39,7 @@
 
 ### Changed
 
+- La comprobación oficial de Webhooks de Mercado Pago con el identificador ficticio `123456` responde `200` aun cuando el simulador no incluya firma. No crea pedidos, no consulta pagos ni modifica stock; los pagos reales conservan validación HMAC obligatoria.
 - Las URL de retorno de Mercado Pago pueden usar `STOREFRONT_BASE_URL`, separada de la URL técnica de Render. Así el comprador vuelve a una pantalla pública de Junky Moldy luego de pagar, mientras el servidor continúa recibiendo Webhooks en su propia URL.
 - Las alertas de Telegram y email incluyen teléfono y correo del comprador cuando el checkout los recibió.
 - Las alertas y la sincronización de pedidos conservan la dirección indicada y las notas adicionales del checkout.
