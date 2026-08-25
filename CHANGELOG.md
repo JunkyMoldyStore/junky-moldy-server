@@ -4,6 +4,8 @@
 
 ### Added
 
+- El checkout valida los códigos secretos contra el CMS y aplica su porcentaje después del descuento global, exclusivamente a Plantas carnívoras y Otras plantas. Mercado Pago recibe únicamente los precios recalculados por el servidor.
+
 - El checkout reconstruye precios, disponibilidad y descuento global desde el catálogo público del CMS antes de crear la preferencia de Mercado Pago. El importe ya no depende de precios guardados en el navegador.
 - El backend conserva el email opcional enviado desde el checkout en los pedidos pendientes y aprobados, aun cuando Mercado Pago no devuelva el email del pagador.
 

@@ -164,16 +164,42 @@ function cmsCatalogUrl() {
   return url.toString();
 }
 
+function cmsDiscountCodeUrl() {
+  const url = new URL(cmsCatalogUrl());
+  url.pathname = '/api/public/discount-codes/validate';
+  url.search = '';
+  return url.toString();
+}
+
+async function authoritativeDiscountCode(value) {
+  const code = String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!code) return { valid: false, code: '', percentage: 0, categories: [] };
+  try {
+    const response = await fetch(cmsDiscountCodeUrl(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+    if (!response.ok) throw new Error(`CMS respondió ${response.status}`);
+    const result = await response.json();
+    if (!result.valid) throw checkoutError(result.message || 'El código de descuento no es válido.');
+    return result;
+  } catch (error) {
+    if (error.isCheckoutError) throw error;
+    console.error('No se pudo validar el código de descuento:', error.message);
+    throw checkoutError('No fue posible validar el código de descuento. Intentá nuevamente.');
+  }
+}
+
 // El navegador sólo propone variantes y cantidades. Precios, disponibilidad y
 // descuento se reconstruyen desde el CMS antes de pedir el cobro a Mercado Pago.
-async function authoritativeCheckoutItems(cart) {
+async function authoritativeCheckoutItems(cart, requestedDiscountCode = '') {
   const inventoryLines = inventoryLinesFromCart(cart);
   let catalog;
+  let coupon;
   try {
-    const response = await fetch(cmsCatalogUrl());
+    const [response, validatedCoupon] = await Promise.all([fetch(cmsCatalogUrl()), authoritativeDiscountCode(requestedDiscountCode)]);
     if (!response.ok) throw new Error(`CMS respondió ${response.status}`);
     catalog = await response.json();
+    coupon = validatedCoupon;
   } catch (error) {
+    if (error.isCheckoutError) throw error;
     console.error('No se pudo consultar el catálogo al iniciar checkout:', error.message);
     throw checkoutError('No fue posible validar precios y stock. Intentá nuevamente.');
   }
@@ -188,6 +214,8 @@ async function authoritativeCheckoutItems(cart) {
   const percentage = Math.round(Number(discount.percentage || 0));
   const discountIsActive = Boolean(discount.active) && percentage >= 1 && percentage <= 90;
   const discountCategories = new Set(Array.isArray(discount.categories) ? discount.categories : []);
+  const couponCategories = new Set(Array.isArray(coupon.categories) ? coupon.categories : []);
+  let couponDiscountCents = 0;
 
   const items = inventoryLines.map(({ variant_id, quantity }) => {
     const entry = variants.get(String(variant_id));
@@ -198,7 +226,10 @@ async function authoritativeCheckoutItems(cart) {
     const basePriceCents = Math.round(Number(entry.variant.price_cents || 0));
     if (!Number.isSafeInteger(basePriceCents) || basePriceCents < 0) throw checkoutError('Uno de los productos tiene un precio inválido.');
     const hasGlobalDiscount = discountIsActive && discountCategories.has(entry.product.category_slug);
-    const unitPriceCents = Math.round(basePriceCents * (hasGlobalDiscount ? (100 - percentage) / 100 : 1));
+    const globallyDiscountedCents = Math.round(basePriceCents * (hasGlobalDiscount ? (100 - percentage) / 100 : 1));
+    const hasCouponDiscount = coupon.valid && couponCategories.has(entry.product.category_slug);
+    const unitPriceCents = Math.round(globallyDiscountedCents * (hasCouponDiscount ? (100 - Number(coupon.percentage)) / 100 : 1));
+    if (hasCouponDiscount) couponDiscountCents += (globallyDiscountedCents - unitPriceCents) * quantity;
     const variantName = String(entry.variant.name || '').trim();
     const suffix = variantName && !['único', 'unico'].includes(variantName.toLowerCase()) ? ` · ${variantName}` : '';
     return {
@@ -208,11 +239,15 @@ async function authoritativeCheckoutItems(cart) {
       currency_id: 'UYU',
     };
   });
+  if (coupon.valid && couponDiscountCents === 0) throw checkoutError('Este código se aplica únicamente a plantas y tu carrito no contiene plantas elegibles.');
 
   return {
     inventoryLines,
     items,
     totalCents: items.reduce((sum, item) => sum + Math.round(item.unit_price * 100) * item.quantity, 0),
+    discountCode: coupon.valid ? coupon.code : '',
+    discountPercentage: coupon.valid ? Number(coupon.percentage) : 0,
+    discountCents: couponDiscountCents,
   };
 }
 
@@ -232,6 +267,9 @@ async function syncOrderToCms(payment) {
     delivery_type: String(metadata.entrega || "").toLowerCase().includes("env") ? "shipping" : "pickup",
     notes: metadata.notas || "",
     line_items: inventoryLinesFromMetadata(metadata),
+    discount_code: metadata.discount_code || '',
+    discount_percentage: Number(metadata.discount_percentage || 0),
+    discount_cents: Number(metadata.discount_cents || 0),
   });
 }
 
@@ -285,7 +323,7 @@ async function notifyApprovedOrder(payload) {
 
 app.post("/crear-preferencia", async (req, res) => {
   try {
-    const { carrito, cliente = {}, entrega } = req.body;
+    const { carrito, cliente = {}, entrega, codigo_descuento = '' } = req.body;
     const pedidoId = `${paymentMode === 'test' ? 'TEST-' : ''}JM-${Date.now()}`;
     const isShipping = String(entrega || '').trim().toLowerCase().includes('env');
     // Nunca conservar datos de envío cuando la persona eligió retiro.
@@ -308,7 +346,7 @@ app.post("/crear-preferencia", async (req, res) => {
       return res.status(400).json({ error: "Carrito vacío" });
     }
 
-    const { inventoryLines, items, totalCents } = await authoritativeCheckoutItems(carrito);
+    const { inventoryLines, items, totalCents, discountCode, discountPercentage, discountCents } = await authoritativeCheckoutItems(carrito, codigo_descuento);
 
     const preference = {
       items,
@@ -330,6 +368,9 @@ app.post("/crear-preferencia", async (req, res) => {
         // El pago conserva únicamente IDs de variantes y cantidades. El CMS
         // valida la disponibilidad y descuenta el stock recién al aprobarse.
         line_items: JSON.stringify(inventoryLines),
+        discount_code: discountCode,
+        discount_percentage: String(discountPercentage),
+        discount_cents: String(discountCents),
       },
       external_reference: pedidoId,
       back_urls: paymentMode === 'test' && publicBaseUrl ? {
@@ -368,6 +409,9 @@ app.post("/crear-preferencia", async (req, res) => {
         delivery_type: String(entrega || '').toLowerCase().includes('env') ? 'shipping' : 'pickup',
         notes: cliente.notas || '',
         line_items: inventoryLines,
+        discount_code: discountCode,
+        discount_percentage: discountPercentage,
+        discount_cents: discountCents,
       };
       // Persistir antes de redirigir a Mercado Pago evita perder datos del
       // formulario si Render se reinicia o el webhook llega con datos parciales.
