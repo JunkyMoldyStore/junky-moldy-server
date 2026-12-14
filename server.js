@@ -154,14 +154,25 @@ function checkoutError(message) {
 }
 
 function cmsCatalogUrl() {
+  const syncUrl = String(process.env.CMS_SYNC_URL || '').trim();
+  if (syncUrl) {
+    const url = new URL(syncUrl);
+    url.pathname = '/api/integrations/catalog';
+    url.search = '';
+    return url.toString();
+  }
   const configured = String(process.env.CMS_CATALOG_URL || '').trim();
   if (configured) return configured;
-  const syncUrl = String(process.env.CMS_SYNC_URL || '').trim();
-  if (!syncUrl) throw checkoutError('La tienda no está lista para validar el catálogo.');
-  const url = new URL(syncUrl);
-  url.pathname = '/api/public/catalog';
-  url.search = '';
-  return url.toString();
+  throw checkoutError('La tienda no está lista para validar el catálogo.');
+}
+
+function cmsCatalogRequestOptions() {
+  const syncSecret = String(process.env.CMS_SYNC_SECRET || '').trim();
+  if (!syncSecret) throw checkoutError('La tienda no está lista para validar precios y stock.');
+  return {
+    headers: { 'x-render-sync-secret': syncSecret },
+    signal: AbortSignal.timeout(10_000),
+  };
 }
 
 function cmsDiscountCodeUrl() {
@@ -194,7 +205,7 @@ async function authoritativeCheckoutItems(cart, requestedDiscountCode = '') {
   let catalog;
   let coupon;
   try {
-    const [response, validatedCoupon] = await Promise.all([fetch(cmsCatalogUrl()), authoritativeDiscountCode(requestedDiscountCode)]);
+    const [response, validatedCoupon] = await Promise.all([fetch(cmsCatalogUrl(), cmsCatalogRequestOptions()), authoritativeDiscountCode(requestedDiscountCode)]);
     if (!response.ok) throw new Error(`CMS respondió ${response.status}`);
     catalog = await response.json();
     coupon = validatedCoupon;
